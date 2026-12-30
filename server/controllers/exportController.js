@@ -28,19 +28,39 @@ function loadLogoBuffer() {
 
 const A4 = [595, 842];
 const MARGIN_X = 30;
-const TOP_MARGIN = 44;
+const TOP_MARGIN = 54;      // leaves room for the branded running header
 const BOTTOM_MARGIN = 48;
 const INLINE_MIN_SCALE = 0.85; // only place an embedded PDF page inline if it stays this readable
 
-// ─── Minimal palette (soft greys, one muted accent per status) ───────────────
+// ─── Brand palette ───────────────────────────────────────────────────────────
+// >>> Replace these hex values with the exact company brand colours. <<<
+
+const hex = (h) => rgb(
+  parseInt(h.slice(1, 3), 16) / 255,
+  parseInt(h.slice(3, 5), 16) / 255,
+  parseInt(h.slice(5, 7), 16) / 255
+);
 
 const C = {
-  ink:    rgb(0.13, 0.15, 0.18),  // main text
-  body:   rgb(0.30, 0.33, 0.37),  // secondary text
-  muted:  rgb(0.55, 0.58, 0.62),  // labels, footers
-  line:   rgb(0.88, 0.89, 0.91),  // hairlines
-  ok:     rgb(0.25, 0.50, 0.38),  // attached
-  bad:    rgb(0.70, 0.30, 0.30),  // missing
+  // Brand
+  primary:     hex('#0F5C4D'),  // main brand colour (bands, headings)
+  primaryDark: hex('#0A3F35'),  // darker shade for text on tints
+  accent:      hex('#F2A900'),  // highlight stripe / underline accent
+  tint:        hex('#EEF5F3'),  // very light brand tint for panels
+  onBrandSoft: hex('#CFE5DF'),  // soft text on brand-coloured bands
+  white:       hex('#FFFFFF'),
+
+  // Neutrals
+  ink:    hex('#212630'),       // main text
+  body:   hex('#4D545E'),       // secondary text
+  muted:  hex('#8C939E'),       // labels, footers
+  line:   hex('#DDE1E6'),       // hairlines
+
+  // Status
+  ok:    hex('#2E7D5B'),
+  okBg:  hex('#E3F2EA'),
+  bad:   hex('#B54545'),
+  badBg: hex('#F9E8E8'),
 };
 
 // ─── Helper: sanitize text for pdf-lib WinAnsi standard fonts ────────────────
@@ -83,18 +103,43 @@ function wrap(text, font, size, maxW) {
   return lines.length ? lines : [''];
 }
 
-// Small grey footer text (+ optional hairline on pages we own)
+// ─── Page chrome: branded running header + footer ────────────────────────────
+
+// Top brand bar + small running header (used on every page we own except the cover)
+function stampHeader(page, font, boldFont, projectName) {
+  const { width, height } = page.getSize();
+  page.drawRectangle({ x: 0, y: height - 8, width, height: 8, color: C.primary });
+  page.drawRectangle({ x: 0, y: height - 11, width, height: 3, color: C.accent });
+
+  page.drawText('QUALITY ASSURANCE PLAN', {
+    x: MARGIN_X, y: height - 28, size: 7, font: boldFont, color: C.primary
+  });
+  if (projectName) {
+    const t = fit(projectName, font, 7.5, width / 2);
+    const tw = font.widthOfTextAtSize(t, 7.5);
+    page.drawText(t, {
+      x: width - MARGIN_X - tw, y: height - 28, size: 7.5, font, color: C.muted
+    });
+  }
+  page.drawLine({
+    start: { x: MARGIN_X, y: height - 36 }, end: { x: width - MARGIN_X, y: height - 36 },
+    thickness: 0.5, color: C.line
+  });
+}
+
+// Footer: brand-coloured rule + small grey text
 function stampFooter(page, font, text, withRule) {
   const { width } = page.getSize();
   if (withRule) {
     page.drawLine({
-      start: { x: MARGIN_X, y: 24 }, end: { x: width - MARGIN_X, y: 24 },
-      thickness: 0.5, color: C.line
+      start: { x: MARGIN_X, y: 26 }, end: { x: width - MARGIN_X, y: 26 },
+      thickness: 0.6, color: C.line
     });
+    page.drawRectangle({ x: MARGIN_X, y: 25.4, width: 36, height: 1.4, color: C.accent });
   }
   if (text) {
-    page.drawText(fit(text, font, 7, width - MARGIN_X * 2 - 50), {
-      x: MARGIN_X, y: 12, size: 7, font, color: C.muted
+    page.drawText(fit(text, font, 7, width - MARGIN_X * 2 - 70), {
+      x: MARGIN_X, y: 13, size: 7, font, color: C.muted
     });
   }
 }
@@ -169,17 +214,19 @@ async function fetchFileBuffer(s3Key, isLocal, s3Bucket) {
 // content opens a fresh page only when it exists (no blank pages).
 
 class PageWriter {
-  constructor(pdfDoc, font, boldFont, footerText) {
+  constructor(pdfDoc, font, boldFont, footerText, projectName) {
     this.pdfDoc = pdfDoc;
     this.font = font;
     this.boldFont = boldFont;
     this.footerText = footerText || '';
+    this.projectName = projectName || '';
     this.page = null;
     this.y = 0;
   }
 
   newPage() {
     this.page = this.pdfDoc.addPage(A4);
+    stampHeader(this.page, this.font, this.boldFont, this.projectName);
     stampFooter(this.page, this.font, this.footerText, true);
     this.y = this.page.getHeight() - TOP_MARGIN;
   }
@@ -208,43 +255,83 @@ class PageWriter {
 
   // ── Primitives ──
 
+  /** Skid / package heading: solid brand band with white text + accent underline. */
   skidHeading(title, count) {
-    this.ensure(60);
-    this.page.drawText(fit(title.toUpperCase(), this.boldFont, 11, this.width - MARGIN_X * 2), {
-      x: MARGIN_X, y: this.y - 11, size: 11, font: this.boldFont, color: C.ink
+    this.ensure(70);
+    const w = this.width - MARGIN_X * 2;
+    const bandH = 24;
+
+    this.page.drawRectangle({
+      x: MARGIN_X, y: this.y - bandH, width: w, height: bandH, color: C.primary
     });
-    this.y -= 20;
-    this.page.drawLine({
-      start: { x: MARGIN_X, y: this.y }, end: { x: this.width - MARGIN_X, y: this.y },
-      thickness: 0.5, color: C.line
+    this.page.drawRectangle({
+      x: MARGIN_X, y: this.y - bandH - 2, width: w, height: 2, color: C.accent
     });
-    this.y -= 14;
+
+    const countText = count ? `${count} item${count > 1 ? 's' : ''}` : '';
+    const countW = countText ? this.font.widthOfTextAtSize(countText, 8) : 0;
+
+    this.page.drawText(
+      fit(title.toUpperCase(), this.boldFont, 10.5, w - 20 - countW - 16),
+      { x: MARGIN_X + 12, y: this.y - 16, size: 10.5, font: this.boldFont, color: C.white }
+    );
+    if (countText) {
+      this.page.drawText(countText, {
+        x: MARGIN_X + w - 12 - countW, y: this.y - 15.5, size: 8, font: this.font, color: C.onBrandSoft
+      });
+    }
+    this.y -= bandH + 2 + 16;
   }
 
+  /** Component header: light tint row, brand accent bar, status badge. */
   componentHeader(seq, name, statusText, statusColor) {
-    this.ensure(70);
-    const statusW = this.font.widthOfTextAtSize(statusText, 8);
+    this.ensure(80);
+    const w = this.width - MARGIN_X * 2;
+    const rowH = 22;
+    const isOk = statusColor === C.ok;
+
+    this.page.drawRectangle({
+      x: MARGIN_X, y: this.y - rowH, width: w, height: rowH, color: C.tint
+    });
+    this.page.drawRectangle({
+      x: MARGIN_X, y: this.y - rowH, width: 3, height: rowH, color: C.primary
+    });
+
+    // Status badge (right)
+    const statusW = this.font.widthOfTextAtSize(statusText, 7.5);
+    const badgeW = statusW + 14;
+    const badgeH = 13;
+    const badgeX = this.width - MARGIN_X - badgeW - 6;
+    const badgeY = this.y - rowH + (rowH - badgeH) / 2;
+    this.page.drawRectangle({
+      x: badgeX, y: badgeY, width: badgeW, height: badgeH,
+      color: isOk ? C.okBg : C.badBg,
+      borderColor: statusColor, borderWidth: 0.4
+    });
+    this.page.drawText(statusText, {
+      x: badgeX + 7, y: badgeY + 3.6, size: 7.5, font: this.font, color: statusColor
+    });
+
+    // Sequence + name
     this.page.drawText(safeText(seq), {
-      x: MARGIN_X, y: this.y - 10, size: 9, font: this.font, color: C.muted
+      x: MARGIN_X + 11, y: this.y - 14.5, size: 9, font: this.boldFont, color: C.primary
     });
     this.page.drawText(
-      fit(name, this.boldFont, 10.5, this.width - MARGIN_X * 2 - 38 - statusW - 12),
-      { x: MARGIN_X + 34, y: this.y - 10, size: 10.5, font: this.boldFont, color: C.ink }
+      fit(name, this.boldFont, 10.5, badgeX - (MARGIN_X + 44) - 10),
+      { x: MARGIN_X + 44, y: this.y - 15, size: 10.5, font: this.boldFont, color: C.ink }
     );
-    this.page.drawText(statusText, {
-      x: this.width - MARGIN_X - statusW, y: this.y - 9, size: 8, font: this.font, color: statusColor
-    });
-    this.y -= 22;
+    this.y -= rowH + 10;
   }
 
   /** Label / value row, value wraps. */
   row(label, value) {
+    const labelX = MARGIN_X + 11;
     const valueX = MARGIN_X + 104;
     const maxW = this.width - MARGIN_X - valueX;
     const lines = wrap(value, this.font, 9, maxW);
     this.ensure(lines.length * 12 + 4);
     this.page.drawText(safeText(label).toUpperCase(), {
-      x: MARGIN_X + 34, y: this.y - 9, size: 6.5, font: this.font, color: C.muted
+      x: labelX, y: this.y - 9, size: 6.5, font: this.boldFont, color: C.primary
     });
     for (const l of lines) {
       this.page.drawText(l, { x: valueX, y: this.y - 9, size: 9, font: this.font, color: C.body });
@@ -255,7 +342,7 @@ class PageWriter {
 
   paragraph(text, opts = {}) {
     const size = opts.size || 8.5;
-    const x = opts.x ?? MARGIN_X + 34;
+    const x = opts.x ?? MARGIN_X + 11;
     const color = opts.color || C.muted;
     const lines = wrap(text, this.font, size, this.width - MARGIN_X - x);
     for (const l of lines) {
@@ -265,19 +352,24 @@ class PageWriter {
     }
   }
 
-  /** Quiet inline notice (thin colored bar + text) for a file problem. */
+  /** Quiet inline notice (tinted box + coloured bar) for a file problem. */
   notice(title, message) {
-    this.ensure(36);
+    this.ensure(40);
+    const x = MARGIN_X + 11;
+    const w = this.width - MARGIN_X - x;
     this.page.drawRectangle({
-      x: MARGIN_X + 34, y: this.y - 26, width: 1.5, height: 26, color: C.bad
+      x, y: this.y - 30, width: w, height: 30, color: C.badBg
     });
-    this.page.drawText(fit(title, this.boldFont, 8.5, this.width - MARGIN_X * 2 - 50), {
-      x: MARGIN_X + 44, y: this.y - 10, size: 8.5, font: this.boldFont, color: C.bad
+    this.page.drawRectangle({
+      x, y: this.y - 30, width: 2, height: 30, color: C.bad
     });
-    this.page.drawText(fit(message, this.font, 8, this.width - MARGIN_X * 2 - 50), {
-      x: MARGIN_X + 44, y: this.y - 22, size: 8, font: this.font, color: C.muted
+    this.page.drawText(fit(title, this.boldFont, 8.5, w - 20), {
+      x: x + 10, y: this.y - 12, size: 8.5, font: this.boldFont, color: C.bad
     });
-    this.y -= 36;
+    this.page.drawText(fit(message, this.font, 8, w - 20), {
+      x: x + 10, y: this.y - 23, size: 8, font: this.font, color: C.body
+    });
+    this.y -= 40;
   }
 
   divider() {
@@ -304,11 +396,12 @@ class PageWriter {
       });
       this.y -= capH;
     }
-    this.page.drawImage(img, {
-      x: MARGIN_X + (maxW - dims.width) / 2,
-      y: this.y - dims.height,
-      width: dims.width,
-      height: dims.height
+    const ix = MARGIN_X + (maxW - dims.width) / 2;
+    const iy = this.y - dims.height;
+    this.page.drawImage(img, { x: ix, y: iy, width: dims.width, height: dims.height });
+    this.page.drawRectangle({
+      x: ix, y: iy, width: dims.width, height: dims.height,
+      borderColor: C.line, borderWidth: 0.5
     });
     this.y -= dims.height + 14;
   }
@@ -321,28 +414,38 @@ async function addCoverPage(pdfDoc, font, boldFont, projectName, projectCode, sk
   const { width, height } = curPage.getSize();
   stampFooter(curPage, font, footerText, true);
 
-  // Branding logo, top-right of the cover page
+  // ── Brand hero band ──
+  const bandH = 170;
+  curPage.drawRectangle({ x: 0, y: height - bandH, width, height: bandH, color: C.primary });
+  curPage.drawRectangle({ x: 0, y: height - bandH - 4, width, height: 4, color: C.accent });
+
+  // Logo on a white card (keeps any logo colours legible on the brand band)
   if (logoImage) {
-    const maxLogoW = 150;
-    const maxLogoH = 60;
+    const maxLogoW = 130;
+    const maxLogoH = 52;
     const scale = Math.min(maxLogoW / logoImage.width, maxLogoH / logoImage.height);
     const logoW = logoImage.width * scale;
     const logoH = logoImage.height * scale;
-    curPage.drawImage(logoImage, {
-      x: width - MARGIN_X - logoW,
-      y: height - 56 - logoH,
-      width: logoW,
-      height: logoH
-    });
+    const pad = 10;
+    const cardW = logoW + pad * 2;
+    const cardH = logoH + pad * 2;
+    const cardX = width - MARGIN_X - cardW;
+    const cardY = height - 30 - cardH;
+    curPage.drawRectangle({ x: cardX, y: cardY, width: cardW, height: cardH, color: C.white });
+    curPage.drawImage(logoImage, { x: cardX + pad, y: cardY + pad, width: logoW, height: logoH });
   }
 
-  curPage.drawText('Quality Assurance Plan', {
-    x: MARGIN_X, y: height - 70, size: 20, font: boldFont, color: C.ink
+  curPage.drawText('CONSOLIDATED DOCUMENTATION PACKAGE', {
+    x: MARGIN_X, y: height - 92, size: 8, font: boldFont, color: C.accent
   });
-  curPage.drawText('Consolidated documentation package', {
-    x: MARGIN_X, y: height - 90, size: 10, font, color: C.muted
+  curPage.drawText('Quality Assurance Plan', {
+    x: MARGIN_X, y: height - 122, size: 28, font: boldFont, color: C.white
+  });
+  curPage.drawText(fit(projectName || 'Untitled Project', font, 11, width - MARGIN_X * 2), {
+    x: MARGIN_X, y: height - 146, size: 11, font, color: C.onBrandSoft
   });
 
+  // ── Project details panel ──
   const exportDate = new Date().toLocaleString('en-IN', {
     timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short'
   });
@@ -351,67 +454,101 @@ async function addCoverPage(pdfDoc, font, boldFont, projectName, projectCode, sk
   if (projectCode) meta.push(['Code', `#${projectCode}`]);
   meta.push(['Date', `${exportDate} IST`]);
 
-  let my = height - 130;
+  const panelTop = height - bandH - 4 - 22;
+  const panelH = meta.length * 20 + 18;
+  curPage.drawRectangle({
+    x: MARGIN_X, y: panelTop - panelH, width: width - MARGIN_X * 2, height: panelH, color: C.tint
+  });
+  curPage.drawRectangle({
+    x: MARGIN_X, y: panelTop - panelH, width: 3, height: panelH, color: C.primary
+  });
+
+  let my = panelTop - 22;
   for (const [label, value] of meta) {
-    curPage.drawText(label.toUpperCase(), { x: MARGIN_X, y: my, size: 6.5, font, color: C.muted });
-    curPage.drawText(fit(value, font, 10, width - MARGIN_X * 2 - 80), {
-      x: MARGIN_X + 70, y: my - 1, size: 10, font, color: C.ink
+    curPage.drawText(label.toUpperCase(), {
+      x: MARGIN_X + 16, y: my, size: 6.5, font: boldFont, color: C.primary
     });
-    my -= 18;
+    curPage.drawText(fit(value, font, 10, width - MARGIN_X * 2 - 110), {
+      x: MARGIN_X + 86, y: my - 1, size: 10, font, color: C.ink
+    });
+    my -= 20;
   }
 
+  // ── Contents heading ──
+  const contentsY = panelTop - panelH - 34;
+  curPage.drawText('CONTENTS', {
+    x: MARGIN_X, y: contentsY, size: 10, font: boldFont, color: C.primary
+  });
+  curPage.drawRectangle({ x: MARGIN_X, y: contentsY - 8, width: 28, height: 2, color: C.accent });
   curPage.drawLine({
-    start: { x: MARGIN_X, y: my - 6 }, end: { x: width - MARGIN_X, y: my - 6 },
+    start: { x: MARGIN_X + 28, y: contentsY - 7 }, end: { x: width - MARGIN_X, y: contentsY - 7 },
     thickness: 0.5, color: C.line
   });
-  curPage.drawText('CONTENTS', { x: MARGIN_X, y: my - 28, size: 7.5, font: boldFont, color: C.muted });
 
-  let y = my - 52;
+  let y = contentsY - 32;
 
   const startNewTocPage = () => {
     curPage = pdfDoc.addPage(A4);
+    stampHeader(curPage, font, boldFont, projectName);
     stampFooter(curPage, font, footerText, true);
     curPage.drawText('CONTENTS (CONTINUED)', {
-      x: MARGIN_X, y: height - TOP_MARGIN, size: 7.5, font: boldFont, color: C.muted
+      x: MARGIN_X, y: height - TOP_MARGIN - 4, size: 9, font: boldFont, color: C.primary
     });
-    y = height - TOP_MARGIN - 26;
+    curPage.drawRectangle({
+      x: MARGIN_X, y: height - TOP_MARGIN - 12, width: 28, height: 2, color: C.accent
+    });
+    y = height - TOP_MARGIN - 36;
   };
 
   for (let si = 0; si < skids.length; si++) {
     const skid = skids[si];
-    if (y < BOTTOM_MARGIN + 50) startNewTocPage();
+    if (y < BOTTOM_MARGIN + 60) startNewTocPage();
 
-    curPage.drawText(fit(`${si + 1}.  ${skid.name}`, boldFont, 10, width - MARGIN_X * 2), {
-      x: MARGIN_X, y, size: 10, font: boldFont, color: C.ink
+    // Skid row: tinted strip with brand bar
+    curPage.drawRectangle({
+      x: MARGIN_X, y: y - 6, width: width - MARGIN_X * 2, height: 19, color: C.tint
     });
-    y -= 16;
+    curPage.drawRectangle({ x: MARGIN_X, y: y - 6, width: 3, height: 19, color: C.primary });
+    curPage.drawText(fit(`${si + 1}.  ${skid.name}`, boldFont, 10, width - MARGIN_X * 2 - 24), {
+      x: MARGIN_X + 12, y, size: 10, font: boldFont, color: C.primaryDark
+    });
+    y -= 24;
 
     for (let ci = 0; ci < (skid.components || []).length; ci++) {
       const comp = skid.components[ci];
-      if (y < BOTTOM_MARGIN + 28) startNewTocPage();
+      if (y < BOTTOM_MARGIN + 30) startNewTocPage();
 
       const hasFiles = comp.fileCount > 0;
       const status = hasFiles ? `${comp.fileCount} file${comp.fileCount > 1 ? 's' : ''}` : 'Missing';
+      const statusColor = hasFiles ? C.ok : C.bad;
       const statusW = font.widthOfTextAtSize(status, 8);
 
       curPage.drawText(`${si + 1}.${ci + 1}`, {
-        x: MARGIN_X + 8, y, size: 8.5, font, color: C.muted
+        x: MARGIN_X + 12, y, size: 8.5, font: boldFont, color: C.primary
       });
-      curPage.drawText(fit(comp.name, font, 9, width - MARGIN_X * 2 - 40 - statusW - 12), {
-        x: MARGIN_X + 38, y, size: 9, font, color: C.ink
+      curPage.drawText(fit(comp.name, font, 9, width - MARGIN_X * 2 - 50 - statusW - 24), {
+        x: MARGIN_X + 44, y, size: 9, font, color: C.ink
+      });
+      // status dot + label
+      curPage.drawCircle({
+        x: width - MARGIN_X - statusW - 8, y: y + 2.8, size: 2.2, color: statusColor
       });
       curPage.drawText(status, {
-        x: width - MARGIN_X - statusW, y: y + 0.5, size: 8, font,
-        color: hasFiles ? C.ok : C.bad
+        x: width - MARGIN_X - statusW, y: y + 0.5, size: 8, font, color: statusColor
       });
       y -= 11;
 
-      curPage.drawText(fit(comp.format_of_record || 'T.C / Compliance Report', font, 7.5, width - MARGIN_X * 2 - 40), {
-        x: MARGIN_X + 38, y, size: 7.5, font, color: C.muted
+      curPage.drawText(fit(comp.format_of_record || 'T.C / Compliance Report', font, 7.5, width - MARGIN_X * 2 - 50), {
+        x: MARGIN_X + 44, y, size: 7.5, font, color: C.muted
       });
-      y -= 14;
+      y -= 7;
+      curPage.drawLine({
+        start: { x: MARGIN_X + 44, y }, end: { x: width - MARGIN_X, y },
+        thickness: 0.3, color: C.line
+      });
+      y -= 11;
     }
-    y -= 8;
+    y -= 6;
   }
 }
 
@@ -507,6 +644,12 @@ const exportProjectPdf = async (req, res) => {
     const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
     const boldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
 
+    // Document metadata
+    pdfDoc.setTitle(`Quality Assurance Plan - ${safeText(project.name)}`);
+    pdfDoc.setSubject('Consolidated QAP documentation package');
+    pdfDoc.setProducer('Biogas Engineering');
+    pdfDoc.setCreator('Biogas Engineering QAP Export');
+
     const footerText = `QAP - ${safeText(project.name)}${project.code ? '  |  ' + safeText(project.code) : ''}`;
 
     // Cover + paginated contents
@@ -537,7 +680,7 @@ const exportProjectPdf = async (req, res) => {
     );
 
     // Body writer (pages are created lazily - no blank pages)
-    const writer = new PageWriter(pdfDoc, font, boldFont, footerText);
+    const writer = new PageWriter(pdfDoc, font, boldFont, footerText, safeText(project.name));
 
     for (let si = 0; si < enrichedSkids.length; si++) {
       const skid = enrichedSkids[si];
@@ -627,7 +770,7 @@ const exportProjectPdf = async (req, res) => {
                     `[Seq ${seqStr}] ${comp.name}  |  ${repName}  |  File ${fi + 1}/${comp.files.length}  |  Page ${pIdx + 1}/${pageCount}`,
                     font, 6.5, copied.getWidth() - 90
                   ),
-                  { x: 8, y: 6, size: 6.5, font, color: C.muted }
+                  { x: 8, y: 6, size: 6.5, font, color: C.primary }
                 );
                 pdfDoc.addPage(copied);
                 writer.detach(); // next body content opens a new page only if needed
@@ -656,9 +799,9 @@ const exportProjectPdf = async (req, res) => {
     const total = pdfDoc.getPageCount();
     for (let i = 0; i < total; i++) {
       const p = pdfDoc.getPage(i);
-      const label = `${i + 1} / ${total}`;
+      const label = `Page ${i + 1} of ${total}`;
       const w = font.widthOfTextAtSize(label, 7);
-      p.drawText(label, { x: p.getWidth() - MARGIN_X - w, y: 12, size: 7, font, color: C.muted });
+      p.drawText(label, { x: p.getWidth() - MARGIN_X - w, y: 13, size: 7, font, color: C.muted });
     }
 
     // 5. Serialize & send
